@@ -1,19 +1,28 @@
 # Semantic duplicate gate
 
-The write-time gate that catches paraphrases and topic-near duplicates that
-lexical Jaccard misses. Optional: enabled in `~/.imprint/embed.yaml` (`enabled: true`).
-When the sidecar is absent or slow, writes degrade silently
-back to the lexical path — **the write never blocks on the embedder**.
+The write-time gate that catches paraphrases of an active rule. Optional:
+enabled in `~/.imprint/embed.yaml` (`enabled: true`). When the sidecar is
+absent or slow, `add` still rejects exact duplicates and writes everything
+else — **the write never blocks on the embedder**.
 
 The gate has two consumers: the **write path** (reject or admit) and the
 **read path** (semantic recall lift). Both share the same embedder and the
 same vector store.
 
-## Why lexical Jaccard alone is not enough
+## Two duplicate checks
 
-Jaccard is set intersection over union on the token sets of two claims.
-It ignores word order, frequency, and meaning. On the imprint calibration
-corpus the duplicates / conflicts / unrelated groups look like this:
+| Check | Runs | Rejects |
+| --- | --- | --- |
+| exact match | always, locally, before the embedder | an active rule with the same claim text (ignoring case and surrounding whitespace) and at least one shared scope tag |
+| semantic gate | when the sidecar answers | a paraphrase that `/relate` scores as entailment |
+
+Word overlap is not a duplicate signal: "Prefer tabs over spaces" and
+"Prefer spaces over tabs" use the same words for opposite policies. Claims
+that differ in wording, order, negation, or condition therefore go to the
+semantic gate, and are written as separate rules when it is unavailable.
+
+Cosine alone does not separate the groups either, which is why `/relate`
+makes the decision. Cosine on the 60 calibration pairs:
 
 | Group     | Median | Min   | Max   | Notes                                                       |
 | --------- | ------ | ----- | ----- | ----------------------------------------------------------- |
@@ -24,10 +33,7 @@ corpus the duplicates / conflicts / unrelated groups look like this:
 The acceptance pair
 `"Go exported identifiers must use PascalCase"` ↔
 `"Exported things use Pascal Case naming"`
-scores **Jaccard 0.38** — below the 0.82 reject threshold, so the lexical
-path lets it through. The semantic gate catches it (cosine ≈ 0.71 with
-`duplicate_threshold` 0.65 and relate entailment, or high cosine fallback
-when NLI is neutral — see tuning below).
+has cosine ≈ 0.71: above `duplicate_threshold` 0.65, so `/relate` scores it.
 
 ## Architecture
 
@@ -82,21 +88,20 @@ MCP (or `imprint plugin start embed`) owns the process; stop it with
 | `embed prepare` | **Foreground** download + load of embed and relate weights (full HF/tqdm on your terminal). No HTTP server. Run after setup or when changing models. |
 | `plugin start embed` | Always **stop then fork** (kills whoever holds the port). Streams **sidecar.log** to stderr while waiting for `ready`. The new process stays up after the CLI exits. |
 | `plugin stop embed` | Frees the configured embed LISTEN port. |
-| CLI `add` / `find` | HTTP client only. Never forks. Connection refused → Jaccard. |
+| CLI `add` / `find` | HTTP client only. Never forks. Connection refused → exact match only. |
 | `up` | Starts host / shelves / desk. Does **not** start or stop embed. Probes the port and reports running or a start hint. |
 | `down` | Stops host / desk. Leaves embed running. Hint: `imprint plugin stop embed`. |
 | steady | Go client reuses HTTP keep-alive; sidecar caches models in RAM after `run.sh` warm |
-| cold start | First machine install may download weights into `~/.cache/imprint/models`. Prefer **`imprint embed prepare`** once so downloads show on the terminal; `run.sh` still runs `--warm` before listen on start. `GET /health` includes `"ready": true` when embed+relate are loaded. Until then, treat the gate as degraded (Jaccard-only). When huggingface.co is unreachable, the CLI sets `HF_ENDPOINT=https://hf-mirror.com` and disables HF XET (avoids 401 / hung downloads); override with `IMPRINT_HF_ENDPOINT`. Relate prefetch skips unused ONNX bundles. |
+| cold start | First machine install may download weights into `~/.cache/imprint/models`. Prefer **`imprint embed prepare`** once so downloads show on the terminal; `run.sh` still runs `--warm` before listen on start. `GET /health` includes `"ready": true` when embed+relate are loaded. Until then, treat the gate as degraded (exact match only). When huggingface.co is unreachable, the CLI sets `HF_ENDPOINT=https://hf-mirror.com` and disables HF XET (avoids 401 / hung downloads); override with `IMPRINT_HF_ENDPOINT`. Relate prefetch skips unused ONNX bundles. |
 | plugin start / MCP | Waits up to **180s** for embed `ready` (not just HTTP 200). |
 
 There is no crash recovery. MCP probes once at process start and does not
-restart a sidecar killed later. The write path degrades to Jaccard if the
-sidecar dies mid-session.
+restart a sidecar killed later. The write path degrades to the exact match
+if the sidecar dies mid-session.
 
 ## Write-time gate
 
-Every `add` call runs the same sequence. Each gate is independent; the
-write is blocked when `len(duplicates) > 0`.
+Every `add` call runs the same sequence and stops at the first rejection.
 
 ```mermaid
 flowchart TD
@@ -104,10 +109,11 @@ flowchart TD
     B --rejected--> R1["WriteGuardError<br/>code: privacy_rejected"]
     B --ok--> C{source paths<br/>allowed?}
     C --no--> R2["WriteGuardError<br/>code: privacy_rejected"]
-    C --yes--> D[Jaccard gate<br/>duplicateCandidates]
-    D --score >= 0.82<br/>any token set >= 3 tokens--> DUP["duplicates +=<br/>blocking candidate"]
-    D --score < 0.82<br/>or short claim--> E{sidecar alive?}
-    E --no--> DEC{len duplicates > 0?}
+    C --yes--> D{exact match<br/>in a shared scope?}
+    D --yes--> R3["WriteGuardError<br/>code: duplicate<br/>+ Candidates"]
+    D --no--> E{sidecar alive?}
+    E --no--> I[UpsertRuleVector<br/>+ InsertRecord]
+    DEC{len duplicates > 0?}
     E --yes--> F["embed.Embed(claim)<br/>store.RuleVectors(model)<br/>→ qvec, vectors"]
     F --> G{cosine >= duplicate_threshold?}
     G --no--> DEC
@@ -118,9 +124,8 @@ flowchart TD
     H --else--> DEC
     AD --> DEC
     BLK --> DEC
-    DUP --> DEC
-    DEC --yes--> R3["WriteGuardError<br/>code: duplicate<br/>+ Candidates"]
-    DEC --no--> I[UpsertRuleVector<br/>+ InsertRecord]
+    DEC --yes--> R3
+    DEC --no--> I
     I --> OK["AddResult{ id, confidence,<br/>similar: advisory }"]
 ```
 
@@ -130,7 +135,7 @@ flowchart TD
 | - | --------------- | --------- | ------------ | ------------ | ---------------------------- |
 | 1 | privacy check   | regex + field policy | yes (per field/kind) | no | PII, secrets, credential-like data; stricter on text/evidence |
 | 2 | source paths    | allowlist | yes          | no           | denied paths / non-vault writes     |
-|  3 | Jaccard         | 0.82      | yes          | no           | near-identical wording        |
+|  3 | exact match     | same text + shared scope tag | yes | no        | the same claim, ignoring case and surrounding whitespace |
 |  4 | cosine          | `duplicate_threshold` (default 0.65) | enters relate pool | yes | paraphrases, restructured sentences |
 |  5 | relate (NLI)    | `relate_*_min` in yaml | entail → block; contradiction → advisory | yes | opposite policy pairs |
 |  6 | high cosine     | `duplicate_high_cosine_block` (0 = off) | block when NLI neutral but cos very high | yes | `%w`/gofmt-style paraphrases |
@@ -144,23 +149,23 @@ and cosine ≥ that value → **block**; else pass. With
 `~/.imprint/embed.yaml` — the sidecar returns scores, not decisions.
 When `/relate` errors or relate is disabled, candidates that only cleared
 the cosine threshold are not blocked. `duplicate_high_cosine_block` > 0 still
-blocks those. Jaccard matches stay blocking. Telemetry records
-`relate_unavailable` on the cosine path.
+blocks those. Telemetry records `relate_unavailable`.
 
 ### Calibration
 
 Run `imprint-embed-sidecar/calibrate.py` for grid picks on
 `duplicate_threshold`, `relate_contradiction_min`, and `relate_entailment_min`.
 Run `imprint-embed-sidecar/eval_gate.py --bidirectional --high-cos-block …`
-on the same 60-pair sample set to tune `duplicate_high_cosine_block` (typical
-**0.80** for full duplicate recall with zero conflict false-blocks on samples).
+on the same 60-pair sample set to tune `duplicate_high_cosine_block`. With
+`/relate` healthy, 0.80 blocks all 20 sample duplicates and no conflict; at 0
+it misses 2 of the 20. Some conflict pairs also exceed 0.80, so with the block
+on they are rejected whenever `/relate` is unavailable. The default is 0.
 Run `scripts/embed-eval-batch.py` for end-to-end `imprint add` checks.
 **Do not change knobs without re-running these on your model.**
 
 ### Relate gate — embed sidecar `POST /relate`
 
-After cosine (or high Jaccard) similarity, Go batches claim pairs to the
-sidecar. The sidecar returns softmax probabilities (typically
+After cosine similarity, Go batches claim pairs to the sidecar. The sidecar returns softmax probabilities (typically
 `contradiction`, `neutral`, `entailment`) from the relate model declared in
 its `imprint.plugin.json` `configSchema.relate_model.default`. **Thresholds
 live only in embed.yaml** — the sidecar returns scores, not decisions.
@@ -175,7 +180,7 @@ Run `calibrate.py` after model changes.
 
 ## Advisory path — `AddResult.Similar`
 
-When cosine/Jaccard is high but `/relate` contradiction ≥
+When cosine is high but `/relate` contradiction ≥
 `relate_contradiction_min`, the candidate lands in `AddResult.Similar` instead
 of `duplicates`.
 **The write succeeds**, the LLM is expected to surface the conflict to the
@@ -204,9 +209,10 @@ prevent a hard reject, not to decide for the user.
 ## Read-time semantic recall
 
 `find --query "..."` falls back to a zero-lexical-hit floor when nothing
-matches lexically. The semantic gate raises the floor when cosine ≥ 0.90
-(above the duplicate threshold) — **lexical hits always outrank semantic
-ones**, this layer only rescues rules the BM25 pass missed.
+matches lexically. The semantic layer raises the floor when cosine ≥ 0.55
+(below the duplicate threshold, because recall never blocks anything) —
+**lexical hits always outrank semantic ones**, this layer only rescues rules
+the BM25 pass missed.
 
 ```mermaid
 flowchart LR
@@ -217,7 +223,7 @@ flowchart LR
     C --yes--> F{sidecar alive?}
     F --no--> FLOOR["0.3 * confidence<br/>(zero-hit floor)"]
     F --yes--> S["embed.Embed(query)<br/>cosine(qvec, rule_vec)"]
-    S --> T{cosine >= 0.90?}
+    S --> T{cosine >= 0.55?}
     T --no--> FLOOR
     T --yes--> LIFT["0.3 * cosine *<br/>confidence * confidence<br/>(lifts off floor)"]
     LIFT --> DONE
@@ -237,19 +243,19 @@ Every embed call is bounded by `embedTimeout = 2s`. The semantics:
 
 | sidecar state                | write gate behavior                                  |
 | ---------------------------- | ---------------------------------------------------- |
-| enabled, healthy             | full Jaccard + cosine + relate stack               |
-| enabled, call times out      | Jaccard only; telemetry `Op: "embed_unavailable"`     |
-| enabled, sidecar crashed     | Jaccard only (the next call reconnects or fails)     |
-| enabled, `/relate` errors or relate disabled | Jaccard only, plus high-cosine block when `duplicate_high_cosine_block` > 0; telemetry `relate_unavailable` |
-| disabled (`enabled: false`)  | Jaccard only; no telemetry                           |
+| enabled, healthy             | exact match + cosine + relate                        |
+| enabled, call times out      | exact match only; telemetry `Op: "embed_unavailable"` |
+| enabled, sidecar crashed     | exact match only (the next call reconnects or fails) |
+| enabled, `/relate` errors or relate disabled | exact match, plus high-cosine block when `duplicate_high_cosine_block` > 0; telemetry `relate_unavailable` |
+| disabled (`enabled: false`)  | exact match only; no telemetry                       |
 
 **A write never fails because the sidecar is unavailable.** That is the
 single invariant this subsystem promises. The write degrades in
-precision — paraphrases and restructured duplicates slip through —
+precision — paraphrases and reordered duplicates are written as new rules —
 but never in availability.
 
-`TestEmbedUnavailableStillWrites` is the regression test. The acceptance
-scenario 12 of `cmd/imprint-acceptance` also exercises this path.
+`TestEmbedUnavailableStillWrites` and `TestRelateTimeoutStillWrites` are the
+regression tests.
 
 ## What is stored where
 
@@ -340,7 +346,7 @@ conflict-penalty logic in `find` is dormant for that pair.
 | `relate_contradiction_min` | 0.40 | `embed.yaml` | At or above → advisory |
 | `relate_entailment_min` | 0.35 | `embed.yaml` | At or above → block (if contradiction low) |
 | `relate_bidirectional` | true | `embed.yaml` | Merge forward + reverse `/relate` |
-| `duplicate_high_cosine_block` | 0.80 | `embed.yaml` | **0** disables; tune with `eval_gate.py` |
+| `duplicate_high_cosine_block` | 0 | `embed.yaml` | **0** disables; tune with `eval_gate.py` |
 | `relate_model` | omit (sidecar schema) | `embed.yaml` | `off` / `none` / `false` disables `/relate` |
 | `timeout_seconds` | 5 | `embed.yaml` | Per embed/relate HTTP call |
 | `port` | 4174 | `embed.yaml` | Must match sidecar listen |

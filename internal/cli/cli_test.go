@@ -357,9 +357,8 @@ func TestCLIReportJSON(t *testing.T) {
 // the embed sidecar reports relate contradiction on paraphrases. Without this
 // the user has to pass --json to discover the link — see Issue 4.
 //
-// Without an embedder (the testApp default) lexical Jaccard does not surface
-// short claims as advisory, so we assert the human output's clean shape
-// here. The embed-enabled path is covered by TestSimilarAdvisoryRendersIdScoreAndHint.
+// Without an embedder (the testApp default) add never returns advisories, so
+// we assert the human output's clean shape here. The embed-enabled path is covered by TestSimilarAdvisoryRendersIdScoreAndHint.
 func TestCLIAddHumanOutputCleanShapeWithoutEmbed(t *testing.T) {
 	dir := t.TempDir()
 	app, out, _ := testApp(t, dir)

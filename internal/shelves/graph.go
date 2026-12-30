@@ -184,11 +184,6 @@ func HasChunk(st *index.Store, id string) bool {
 	return ok
 }
 
-// MatchQuery is true when shelves should enrich find results with documents.
-func MatchQuery(cfg Config, query string) bool {
-	return MatchFindQuery(cfg, query, "")
-}
-
 // MatchFindQuery is true when shelves should run document BM25 for find.
 func MatchFindQuery(cfg Config, query, queryLocal string) bool {
 	if !cfg.Enabled {

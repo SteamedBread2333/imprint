@@ -144,7 +144,7 @@ Vault 与 shelves 均以 WAL 模式打开 SQLite，使 CLI、MCP 和 host 能够
 | **Desk** | 外部插件 | `plugins.desk` · [imprint-desk-plugin](https://github.com/SteamedBread2333/imprint-desk-plugin) |
 | **Embed** | 外部 sidecar（插件协议） | `~/.imprint/embed.yaml` · [imprint-embed-sidecar](https://github.com/SteamedBread2333/imprint-embed-sidecar) |
 
-Embed 为 `add` 增加语义查重门禁。词面 Jaccard 只能识别词面高度相近的规则，对改述无能为力，语义门禁正是为此补充。该功能默认关闭；sidecar 缺席或响应缓慢时，写入会降级为词面查重。`imprint-mcp` 发现端口不健康时会拉起 sidecar，健康时则直接复用。`imprint plugin start embed` 每次都会先停止旧进程再重新 fork，停止请使用 `imprint plugin stop embed`。`imprint up` 与 `down` 不影响 embed。完整链路、标定数据与调优参数见 [docs/semantic-dedup.zh.md](docs/semantic-dedup.zh.md)。
+Embed 为 `add` 增加语义查重门禁。内置检查只拒绝文本相同的 claim，识别改述需要 sidecar。该功能默认关闭；sidecar 缺席或响应缓慢时，写入只做精确查重。`imprint-mcp` 发现端口不健康时会拉起 sidecar，健康时则直接复用。`imprint plugin start embed` 每次都会先停止旧进程再重新 fork，停止请使用 `imprint plugin stop embed`。`imprint up` 与 `down` 不影响 embed。完整链路、标定数据与调优参数见 [docs/semantic-dedup.zh.md](docs/semantic-dedup.zh.md)。
 
 Shelves 为 `roots` 下的文档建立索引（如 `docs/`、`.cursor/rules/`）。只需挂载一次 MCP（`imprint-mcp`）；shelves 开启且 `find` 带 query 时，响应中包含 `rules`、`documents` 与 `links`。详见 [docs/shelves-builtin.zh.md](docs/shelves-builtin.zh.md)。
 
@@ -207,7 +207,7 @@ imprint down
 ## 写入与召回
 
 - **紧凑召回：** MCP `find` 默认只返回 claim、计数，以及数量有上限的文档 snippet。文档条数由 `shelves.config.find_top_k` 控制（默认 2，每个 path 一条），与规则的 `top_k` 无关。snippet 是围绕查询词截取的窗口（`snippet_runes` 默认 80）。`get r-…` 默认折叠 evidence 与来源正文，仅在审计时使用 `include_evidence` 或 `full`。dormant 规则最多以一条降权 `wake_candidate` 出现，只有用户明确的 `reinforce` 才会唤醒它。
-- **写入安全：** `add`、`reinforce` 与 `supersede` 会按字段检查并拒绝疑似的 secret 与个人信息。`text` 和 `evidence` 的检查更严格；`claim` 仍会拦截密钥、PEM 和身份证号。任一字段出现真实 token 或 PEM 都会被拒写。`sources` 路径必须位于工作区内，且不能指向 credentials、`.env*`、`*.pem` 或 `*.key`。`add` 还会拒绝与现有 active 规则高度重复的写入。`reinforce` 必须附带非空的 evidence，confidence 按递减增益计算；find 命中只更新召回统计。
+- **写入安全：** `add`、`reinforce` 与 `supersede` 会按字段检查并拒绝疑似的 secret 与个人信息。`text` 和 `evidence` 的检查更严格；`claim` 仍会拦截密钥、PEM 和身份证号。任一字段出现真实 token 或 PEM 都会被拒写。`sources` 路径必须位于工作区内，且不能指向 credentials、`.env*`、`*.pem` 或 `*.key`。`add` 还会拒绝在共同 scope 内与 active 规则 claim 相同的写入；启用 embed 时也会拒绝改述。`reinforce` 必须附带非空的 evidence，confidence 按递减增益计算；find 命中只更新召回统计。
 - **替换时的置信度：** 新规则的 confidence 会按 `imprint.yaml` 中的 `supersede.inheritance_alpha` 衰减超出 0.6 的部分（默认 0.20；取 0 表示完全不衰减，取 1 则回落到 0.6 基线）。
 - **Scope：** 语言类标签（如 `ts`、`tsx`、`golang`）会经 GitHub Linguist（go-enry）归一化；其余标签原样保留。
 - **审计：** `imprint report --days 30` 汇总生命周期事件、重复、冲突、零召回规则以及 telemetry 延迟。telemetry 按日写入 `<vault>/state/telemetry/`，不记录 query、claim、evidence 或 path 的正文。

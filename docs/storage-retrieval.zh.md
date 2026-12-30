@@ -279,7 +279,7 @@ sequenceDiagram
     S->>M: FindMerged 预筛 + BM25
     M-->>S: Top-N 条目
   and 文档
-    S->>D: SearchStoreMerged
+    S->>D: SearchStoreMergedSized
     D-->>S: Top-N 文档片段
   end
   S->>M: 加载命中条目的出处指针

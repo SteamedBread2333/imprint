@@ -19,7 +19,7 @@ func TestResolveVaultDirFromProject(t *testing.T) {
 	Env = func(k string) string { return "" }
 	t.Cleanup(func() { Getwd = oldGetwd; Env = oldEnv })
 
-	got, err := resolveVaultDir(Config{Project: root})
+	got, err := resolveVaultDir(Config{Project: root}, &configLoader{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestResolveVaultDirFromProjectRelativeVault(t *testing.T) {
 	Getwd = func() (string, error) { return "/tmp/wrong-cwd", nil }
 	t.Cleanup(func() { Getwd = oldGetwd })
 
-	got, err := resolveVaultDir(Config{Project: root, Vault: vaultRel})
+	got, err := resolveVaultDir(Config{Project: root, Vault: vaultRel}, &configLoader{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestResolveVaultDirFromIMPRINTProjectEnv(t *testing.T) {
 	}
 	t.Cleanup(func() { Env = oldEnv })
 
-	got, err := resolveVaultDir(Config{})
+	got, err := resolveVaultDir(Config{}, &configLoader{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,5 +99,46 @@ func TestResolveVaultDirFromIMPRINTProjectEnv(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestConfigLoaderSharesOneLoadPerPath(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	write := func(root, body string) string {
+		t.Helper()
+		path := imprint.ConfigPath(root)
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	path := write(root, "vault: .imprint\nshelves:\n  enabled: true\n")
+	configs := &configLoader{}
+	if _, err := resolveVaultDir(Config{Project: root}, configs); err != nil {
+		t.Fatal(err)
+	}
+	first := configs.cfg
+	if first == nil {
+		t.Fatal("resolveVaultDir did not go through the loader")
+	}
+	// Broken yaml on disk proves later steps do not read the file again.
+	write(root, "vault: [\n")
+	again, err := configs.load(path)
+	if err != nil || again != first {
+		t.Fatalf("same path reloaded: cfg=%p first=%p err=%v", again, first, err)
+	}
+	if svc := loadShelvesForMCP(path, configs); svc == nil || !svc.Status().Enabled {
+		t.Fatal("shelves did not use the shared config")
+	}
+
+	moved, err := configs.load(write(other, "vault: .imprint\n"))
+	if err != nil || moved == first {
+		t.Fatalf("another path reused the old config: err=%v", err)
+	}
+	if _, err := configs.load(path); err == nil {
+		t.Fatal("broken yaml did not surface an error")
+	}
+	if got, err := configs.load(imprint.ConfigPath(other)); err != nil || got != moved {
+		t.Fatalf("a failed load dropped the good config: err=%v", err)
 	}
 }

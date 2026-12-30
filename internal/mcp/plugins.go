@@ -11,8 +11,8 @@ import (
 	"github.com/SteamedBread2333/imprint/internal/plugin"
 )
 
-func registerPluginTools(server *sdkmcp.Server, cfgPath string) {
-	cfg, err := plugin.Load(cfgPath)
+func registerPluginTools(server *sdkmcp.Server, cfgPath string, configs *configLoader) {
+	cfg, err := configs.load(cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "imprint-mcp: plugin config %s: %v\n", cfgPath, err)
 		return

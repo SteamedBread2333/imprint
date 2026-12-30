@@ -10,10 +10,31 @@ import (
 	"github.com/SteamedBread2333/imprint/pkg/imprint"
 )
 
+// configLoader reads imprint.yaml once per process start. Vault, embed,
+// shelves, and plugin tools share the parsed config while the path is the same.
+type configLoader struct {
+	path string
+	cfg  *plugin.Config
+}
+
+// load returns the parsed config for path, reading it only when the path
+// differs from the last successful load.
+func (l *configLoader) load(path string) (*plugin.Config, error) {
+	if l.cfg != nil && l.path == path {
+		return l.cfg, nil
+	}
+	cfg, err := plugin.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	l.path, l.cfg = path, cfg
+	return cfg, nil
+}
+
 // resolveVaultDir picks the vault directory for MCP startup.
 // --project pins the repo root so vault and plugins bind to this repo even when
 // the host spawns MCP with an unexpected cwd (multi-root workspaces).
-func resolveVaultDir(cfg Config) (string, error) {
+func resolveVaultDir(cfg Config, configs *configLoader) (string, error) {
 	if cfg.Global {
 		return imprint.ResolveDir("", true, Env, Getwd, Home)
 	}
@@ -40,7 +61,7 @@ func resolveVaultDir(cfg Config) (string, error) {
 			return dir, nil
 		}
 		cfgPath := imprint.ResolveConfigFile(root)
-		pcfg, err := plugin.Load(cfgPath)
+		pcfg, err := configs.load(cfgPath)
 		if err != nil {
 			return "", err
 		}

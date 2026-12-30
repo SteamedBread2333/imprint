@@ -12,6 +12,8 @@ import (
 	"github.com/SteamedBread2333/imprint/internal/sqliteutil"
 )
 
+// rule_refs belongs to the on-disk schema of existing indexes. Rows in it are
+// left as they are; reverse references come from vault sources.
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
@@ -35,20 +37,12 @@ CREATE TABLE IF NOT EXISTS rule_refs (
 CREATE INDEX IF NOT EXISTS idx_rule_refs_rule ON rule_refs(rule_id);
 `
 
-// RuleRef is a legacy markdown citation row (no longer populated on rebuild).
-type RuleRef struct {
-	ChunkID string `json:"chunk_id"`
-	RuleID  string `json:"rule_id"`
-	LineNo  int    `json:"line_no,omitempty"`
-}
-
 // Store is the persisted index on disk.
 type Store struct {
 	Fingerprint string    `json:"fingerprint"`
 	BuiltAt     time.Time `json:"built_at"`
 	FileCount   int       `json:"file_count"`
 	Chunks      []Chunk   `json:"chunks"`
-	RuleRefs    []RuleRef `json:"rule_refs,omitempty"`
 }
 
 // DBPath returns the SQLite index file path.
@@ -144,22 +138,7 @@ func LoadStore(stateDir string) (*Store, error) {
 		}
 		s.Chunks = append(s.Chunks, c)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	refRows, err := db.Query(`SELECT chunk_id, rule_id, line_no FROM rule_refs ORDER BY chunk_id, line_no`)
-	if err != nil {
-		return nil, err
-	}
-	defer refRows.Close()
-	for refRows.Next() {
-		var ref RuleRef
-		if err := refRows.Scan(&ref.ChunkID, &ref.RuleID, &ref.LineNo); err != nil {
-			return nil, err
-		}
-		s.RuleRefs = append(s.RuleRefs, ref)
-	}
-	return s, refRows.Err()
+	return s, rows.Err()
 }
 
 // SaveStore writes shelves.db atomically.
@@ -179,9 +158,6 @@ func SaveStore(stateDir string, s *Store) error {
 	if _, err := tx.Exec(`DELETE FROM chunks`); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM rule_refs`); err != nil {
-		return err
-	}
 	stmt, err := tx.Prepare(`INSERT INTO chunks(id, path, heading, text, line_start, line_end) VALUES(?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
@@ -189,16 +165,6 @@ func SaveStore(stateDir string, s *Store) error {
 	defer stmt.Close()
 	for _, c := range s.Chunks {
 		if _, err := stmt.Exec(c.ID, c.Path, c.Heading, c.Text, c.LineStart, c.LineEnd); err != nil {
-			return err
-		}
-	}
-	refStmt, err := tx.Prepare(`INSERT INTO rule_refs(chunk_id, rule_id, line_no) VALUES(?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer refStmt.Close()
-	for _, ref := range s.RuleRefs {
-		if _, err := refStmt.Exec(ref.ChunkID, ref.RuleID, ref.LineNo); err != nil {
 			return err
 		}
 	}
@@ -295,11 +261,6 @@ func searchStoreSizedOnChunks(chunks []Chunk, query string, topK, snippetRunes i
 		})
 	}
 	return out
-}
-
-// SearchStoreMerged runs BM25 for query and queryLocal, deduping chunk ids by max score.
-func SearchStoreMerged(st *Store, query, queryLocal string, topK int) []SearchHit {
-	return SearchStoreMergedSized(st, query, queryLocal, topK, DefaultSnippetRunes, nil)
 }
 
 // SearchStoreMergedSized merges dual-query hits, keeps one chunk per path, then caps at topK.

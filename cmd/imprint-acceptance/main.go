@@ -113,13 +113,13 @@ func runScenarios(rep *report, imprintBin, mcpBin, root, vault string) {
 
 	// 3. duplicate + privacy
 	dupOut, dupErr := runJSONErr(root, imprintBin, "--json", "--vault", vault, "add",
-		"Always prefer camelCase identifiers in TypeScript", "--scope", "typescript", "--text", "repeat")
+		" prefer CamelCase identifiers in typescript ", "--scope", "typescript", "--text", "repeat")
 	privOut, privErr := runJSONErr(root, imprintBin, "--json", "--vault", vault, "add",
 		"Store secrets outside the repo", "--scope", "security", "--text", "password=hunter22")
 	privClaimOut, privClaimErr := runJSON(root, imprintBin, "--json", "--vault", vault, "add",
 		"Mention support dev@example.com in claims", "--scope", "security", "--text", "policy only")
 	add(scenario{
-		Name: "重复与隐私拒绝", Action: "再次添加近似规则，并尝试写入 secret",
+		Name: "重复与隐私拒绝", Action: "再次添加同一规则（大小写与首尾空白不同），并尝试写入 secret",
 		Expect: "duplicate 与 privacy_rejected",
 		Actual: fmt.Sprintf("dup=%v privacy=%v", strings.Contains(dupOut, "duplicate"), strings.Contains(privOut, "privacy_rejected")),
 		OK:     dupErr != nil && privErr != nil && strings.Contains(dupOut, "duplicate") && strings.Contains(privOut, "privacy_rejected"),

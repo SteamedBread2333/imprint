@@ -132,8 +132,8 @@ func embedVault(t *testing.T, stub Embedder, thresh float64) *Vault {
 	return v
 }
 
-// The acceptance criterion from the handover: Jaccard (~0.38) cannot see this
-// pair, the semantic gate must.
+// A paraphrase shares few words with the original, so only the semantic gate
+// can catch it.
 func TestEmbedBlocksSemanticDuplicate(t *testing.T) {
 	stub := newStub(64)
 	stub.makeSimilar(
@@ -212,15 +212,104 @@ func TestEmbedUnavailableStillWrites(t *testing.T) {
 	if res.ID == "" {
 		t.Fatal("empty id")
 	}
-	// And the lexical path still rejects an exact duplicate.
+	// And an exact duplicate is still rejected.
 	if _, err := v.Add("go exported identifiers must use pascalcase", []string{"go", "naming"}, "dup", 0.8); err == nil {
-		t.Fatal("lexical duplicate accepted while embed was down")
+		t.Fatal("exact duplicate accepted while embed was down")
 	}
 }
 
-// A pair that trips high Jaccard AND the semantic gate must appear
-// once in Similar (higher score wins), not twice.
-func TestSimilarDedupesWhenBothGatesFire(t *testing.T) {
+// Exact duplicates are rejected before the sidecar is asked, so neither its
+// scores nor its latency can change the outcome.
+func TestExactDuplicateSkipsEmbedder(t *testing.T) {
+	const claim = "Prefer tabs over spaces for Go code"
+	stub := newStub(64)
+	stub.setRelate(claim, claim, RelateScores{Contradiction: 0.99})
+	v := embedVault(t, stub, 0.70)
+	first, err := v.Add(claim, []string{"go"}, "tabs", 0.8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := stub.called
+	_, err = v.Add(claim, []string{"go", "style"}, "tabs", 0.8)
+	var guard *WriteGuardError
+	if !errors.As(err, &guard) {
+		t.Fatalf("error = %v, want WriteGuardError", err)
+	}
+	if guard.Code != "duplicate" || len(guard.Candidates) != 1 || guard.Candidates[0].ID != first.ID {
+		t.Fatalf("guard = %+v", guard)
+	}
+	if stub.called != called {
+		t.Fatalf("exact duplicate called the embedder %d times", stub.called-called)
+	}
+}
+
+// hangingRelate answers Embed but holds /relate until the caller gives up.
+type hangingRelate struct{ *stubEmbedder }
+
+func (h hangingRelate) Relate(ctx context.Context, _ [][2]string) ([]RelateScores, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestRelateTimeoutStillWrites(t *testing.T) {
+	const first = "Go exported identifiers must use PascalCase"
+	const paraphrase = "Exported things use Pascal Case naming"
+	stub := newStub(64)
+	stub.makeSimilar(first, paraphrase, 0.95)
+	v := embedVault(t, hangingRelate{stub}, 0.70)
+	v.embedTimeout = 50 * time.Millisecond
+	if _, err := v.Add(first, []string{"go"}, "pascal", 0.8); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := v.Add(paraphrase, []string{"go"}, "naming", 0.8); err != nil {
+		t.Fatalf("write blocked by a relate timeout: %v", err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("write waited %s on relate", took)
+	}
+	if _, err := v.Add(first, []string{"go"}, "pascal", 0.8); err == nil {
+		t.Fatal("exact duplicate accepted during a relate timeout")
+	}
+}
+
+// Rules written before embed was enabled have no vector: exact duplicates are
+// caught at once, paraphrases only after a backfill.
+func TestMissingVectorsNeedBackfillForParaphrases(t *testing.T) {
+	const first = "Go exported identifiers must use PascalCase"
+	const before = "Exported things use Pascal Case naming"
+	const after = "Public Go names are written in PascalCase"
+	stub := newStub(64)
+	stub.makeSimilar(first, before, 0.95)
+	stub.makeSimilar(first, after, 0.95)
+	v := embedVault(t, stub, 0.70)
+	seed, err := v.Add(first, []string{"go"}, "pascal", 0.8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.store.DeleteRuleVectors([]string{seed.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Add(first, []string{"go"}, "pascal", 0.8); err == nil {
+		t.Fatal("exact duplicate accepted for a rule without a vector")
+	}
+	written, err := v.Add(before, []string{"go"}, "naming", 0.8)
+	if err != nil {
+		t.Fatalf("paraphrase of a rule without a vector: %v", err)
+	}
+	if _, err := v.Forget(written.ID); err != nil {
+		t.Fatal(err)
+	}
+	if res := v.BackfillEmbeddings(0, false, false, 0); res.Encoded != 1 {
+		t.Fatalf("backfill = %+v", res)
+	}
+	if _, err := v.Add(after, []string{"go"}, "naming", 0.8); err == nil {
+		t.Fatal("paraphrase accepted after backfill")
+	}
+}
+
+// Opposite policies built from the same words must write and surface once.
+func TestSwappedWordsConflictSurfacesOnce(t *testing.T) {
 	const a = "Prefer tabs over spaces for Go code"
 	const b = "Prefer spaces over tabs for Go code"
 	stub := newStub(64)
@@ -239,7 +328,7 @@ func TestSimilarDedupesWhenBothGatesFire(t *testing.T) {
 		t.Fatalf("similar = %d, want 1 unique rule: %+v", len(res.Similar), res.Similar)
 	}
 	if res.Similar[0].Score < 0.70 {
-		t.Fatalf("kept the weaker score: %+v", res.Similar[0])
+		t.Fatalf("score is not the cosine: %+v", res.Similar[0])
 	}
 }
 

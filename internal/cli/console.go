@@ -179,7 +179,7 @@ func (c *console) SimilarAdvisory(similar []similarItem) {
 	}
 	c.blank()
 	warn := c.color("⚠", "33")
-	fmt.Fprintf(c.w, "  %s  similar (cosine or jaccard) — review before keeping:\n", warn)
+	fmt.Fprintf(c.w, "  %s  similar in meaning — review before keeping:\n", warn)
 	for _, s := range similar {
 		score := fmt.Sprintf("%.2f", s.Score)
 		fmt.Fprintf(c.w, "      %s  ·  score %s\n", s.ID, score)

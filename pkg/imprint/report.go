@@ -3,8 +3,6 @@ package imprint
 import (
 	"sort"
 	"time"
-
-	"github.com/SteamedBread2333/imprint/internal/textseg"
 )
 
 // Report summarizes lifecycle events and rule maintenance signals.
@@ -66,9 +64,8 @@ func (v *Vault) Report(days int) (*ReportResult, error) {
 			if b.Status != StatusActive || !scopesOverlap(a.Scope, b.Scope) {
 				continue
 			}
-			score := jaccard(tokenSet(textseg.Tokenize(a.Claim)), tokenSet(textseg.Tokenize(b.Claim)))
-			if score >= duplicateClaimThreshold {
-				out.Duplicates = append(out.Duplicates, DuplicatePair{A: a.ID, B: b.ID, Score: score})
+			if sameClaim(a.Claim, b.Claim) {
+				out.Duplicates = append(out.Duplicates, DuplicatePair{A: a.ID, B: b.ID, Score: 1})
 			}
 		}
 	}

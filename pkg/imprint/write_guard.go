@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/SteamedBread2333/imprint/internal/privacy"
-	"github.com/SteamedBread2333/imprint/internal/textseg"
 )
 
-const duplicateClaimThreshold = 0.82
+// maxDuplicateCandidates caps the rules listed in one rejection or advisory.
+const maxDuplicateCandidates = 3
 
 type guardedText struct {
 	field string
@@ -48,65 +48,32 @@ func (v *Vault) checkSourcePaths(sources []DocRef) error {
 	return nil
 }
 
-// duplicateCandidates runs the lexical (Jaccard) duplicate gate and splits
-// matches into blocking and advisory lists using the embed sidecar /relate
-// scores when available.
-//
-// scopeOverlap is required so a Chinese/English claim pair in different
-// projects does not bleed into a third project's hard-reject path.
-func (v *Vault) duplicateCandidates(claim string, scope []string) (blocking []DuplicateCandidate, advisory []DuplicateCandidate, err error) {
-	want := tokenSet(textseg.Tokenize(claim))
-	if len(want) == 0 {
-		return nil, nil, nil
-	}
+// sameClaim reports whether two claims are the same text, ignoring case and
+// surrounding whitespace. Word order and wording differences are left to the
+// semantic gate.
+func sameClaim(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+// exactDuplicates returns active rules with the same claim text and at least
+// one shared scope tag. It needs no embedder, so it holds when the sidecar is
+// down. Unrelated scopes may carry the same wording.
+func (v *Vault) exactDuplicates(claim string, scope []string) ([]DuplicateCandidate, error) {
 	records, err := v.store.ActiveCandidates(nil, 0)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var high []DuplicateCandidate
+	var out []DuplicateCandidate
 	for _, rec := range records {
-		if !scopesOverlap(scope, rec.Scope) {
-			continue
+		if sameClaim(claim, rec.Claim) && scopesOverlap(scope, rec.Scope) {
+			out = append(out, DuplicateCandidate{ID: rec.ID, Score: 1, Claim: rec.Claim})
 		}
-		got := tokenSet(textseg.Tokenize(rec.Claim))
-		score := 0.0
-		if strings.EqualFold(strings.TrimSpace(claim), strings.TrimSpace(rec.Claim)) {
-			score = 1
-		} else {
-			// Very short token sets are dominated by dropped one-letter terms
-			// and generic verbs, which makes Jaccard too eager.
-			if len(want) < 3 || len(got) < 3 {
-				continue
-			}
-			score = jaccard(want, got)
-		}
-		if score < duplicateClaimThreshold {
-			continue
-		}
-		high = append(high, DuplicateCandidate{ID: rec.ID, Score: score, Claim: rec.Claim})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), v.embedTimeout)
-	defer cancel()
-	blocking, advisory = v.splitCandidatesByRelate(ctx, claim, high, "", true)
-	sort.Slice(blocking, func(i, j int) bool {
-		if blocking[i].Score == blocking[j].Score {
-			return blocking[i].ID < blocking[j].ID
-		}
-		return blocking[i].Score > blocking[j].Score
-	})
-	sort.Slice(advisory, func(i, j int) bool {
-		if advisory[i].Score == advisory[j].Score {
-			return advisory[i].ID < advisory[j].ID
-		}
-		return advisory[i].Score > advisory[j].Score
-	})
-	if len(blocking) > 3 {
-		blocking = blocking[:3]
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > maxDuplicateCandidates {
+		out = out[:maxDuplicateCandidates]
 	}
-	if len(advisory) > 3 {
-		advisory = advisory[:3]
-	}
-	return blocking, advisory, nil
+	return out, nil
 }
 
 // MergeEmbedDuplicates adds semantic near-neighbours to the lexical duplicate
@@ -217,16 +184,16 @@ func (v *Vault) mergeEmbedDuplicatesScope(claim string, query []float32, ok bool
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), v.embedTimeout)
 	defer cancel()
-	relBlock, relAdv := v.splitCandidatesByRelate(ctx, claim, pending, trace, false)
+	relBlock, relAdv := v.splitCandidatesByRelate(ctx, claim, pending, trace)
 	blocking = append(blocking, relBlock...)
 	advisory = append(advisory, relAdv...)
 	sort.Slice(blocking, func(i, j int) bool { return blocking[i].Score > blocking[j].Score })
 	sort.Slice(advisory, func(i, j int) bool { return advisory[i].Score > advisory[j].Score })
-	if len(blocking) > 3 {
-		blocking = blocking[:3]
+	if len(blocking) > maxDuplicateCandidates {
+		blocking = blocking[:maxDuplicateCandidates]
 	}
-	if len(advisory) > 3 {
-		advisory = advisory[:3]
+	if len(advisory) > maxDuplicateCandidates {
+		advisory = advisory[:maxDuplicateCandidates]
 	}
 
 	if len(advisory) > 0 {
@@ -247,42 +214,6 @@ func (v *Vault) mergeEmbedDuplicatesScope(claim string, query []float32, ok bool
 	return lexical, advisory, nil
 }
 
-// mergeAdvisoryCandidates unions advisory lists by rule id. When the same
-// rule trips both Jaccard and the semantic gate, keep the higher
-// score (usually cosine) so Similar lists it once. Capped at 3 to match
-// each gate's own limit.
-func mergeAdvisoryCandidates(lists ...[]DuplicateCandidate) []DuplicateCandidate {
-	byID := map[string]DuplicateCandidate{}
-	for _, list := range lists {
-		for _, c := range list {
-			if c.ID == "" {
-				continue
-			}
-			prev, ok := byID[c.ID]
-			if !ok || c.Score > prev.Score {
-				byID[c.ID] = c
-			}
-		}
-	}
-	if len(byID) == 0 {
-		return nil
-	}
-	out := make([]DuplicateCandidate, 0, len(byID))
-	for _, c := range byID {
-		out = append(out, c)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Score == out[j].Score {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].Score > out[j].Score
-	})
-	if len(out) > 3 {
-		out = out[:3]
-	}
-	return out
-}
-
 // cosine returns the cosine similarity of two equal-length vectors, or 0 when
 // they are empty, of different lengths, or degenerate.
 func cosine(a, b []float32) float64 {
@@ -299,28 +230,6 @@ func cosine(a, b []float32) float64 {
 		return 0
 	}
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
-}
-
-func tokenSet(tokens []string) map[string]struct{} {
-	out := make(map[string]struct{}, len(tokens))
-	for _, token := range tokens {
-		out[token] = struct{}{}
-	}
-	return out
-}
-
-func jaccard(a, b map[string]struct{}) float64 {
-	if len(a) == 0 || len(b) == 0 {
-		return 0
-	}
-	intersection := 0
-	for token := range a {
-		if _, ok := b[token]; ok {
-			intersection++
-		}
-	}
-	union := len(a) + len(b) - intersection
-	return float64(intersection) / float64(union)
 }
 
 func scopesOverlap(a, b []string) bool {

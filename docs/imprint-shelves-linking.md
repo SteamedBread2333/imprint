@@ -34,7 +34,7 @@ Typical gaps:
 1. **Traceability** — rules point at source docs (path or chunk); docs list inbound rules.
 2. **Discoverability** — `find` / `get` return related items on the other side (rule ↔ document).
 3. **Auditability** — desk can show cross-system edges, not just two isolated subgraphs.
-4. **Low burden** — users speak normally; links are attached by the agent on write, or parsed from markdown on rebuild.
+4. **Low burden** — users speak normally; links are attached by the agent on write.
 5. **Stable IDs** — chunk ids are content hashes; rule ids are stable; links survive rebuild when path-level refs are used.
 
 ### Non-goals (this phase)
@@ -48,9 +48,9 @@ Typical gaps:
 
 ## 3. Design principles
 
-1. **Explicit over inferred** — durable links from YAML `sources` and parseable `[[r-…]]` in markdown; heuristics are auxiliary.
+1. **Explicit over inferred** — durable links come from vault `sources`; heuristics are auxiliary.
 2. **Path over chunk** — `sources` default to `path` (+ optional `heading`); chunk id for precision, re-resolved after rebuild via path+heading.
-3. **Write one way, read both ways** — vault owns `sources`; shelves rebuild scans doc → rule refs; read APIs merge into a bidirectional view.
+3. **Write one way, read both ways** — vault owns `sources`; read APIs derive the doc → rule direction from it.
 4. **Backward compatible** — no links means today’s behaviour; new fields are optional.
 5. **forget / supersede hygiene** — deleting a rule drops inbound doc-side edges (symmetric to today’s `referenced_by` cleanup on rules).
 
@@ -109,23 +109,11 @@ Resolution:
 - `path` / `heading` only → match chunk after rebuild: markdown inline to plain text (link label, not target), then drop `5.2`-style numbers; exact then bidirectional substring. No match → `heading_unresolved: true` (keep the declared heading; **do not** fall back to the file’s first chunk). Path with no heading → first chunk.
 - Paths are workspace-relative, consistent with shelves `roots`.
 
-### 4.3 Document-side rule reference syntax
+### 4.3 Document-side references
 
-On rebuild, scan chunk text (aligned with vault `See also: [[r-…]]`):
-
-```markdown
-Follow [[r-2026-09-11-001]] for naming.
-
-<!-- optional explicit prefix -->
-See [imprint:r-2026-09-14-002] for error handling.
-```
-
-Regex (draft):
-
-- `\[\[(r-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{3})\]\]`
-- `\[imprint:(r-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{3})\]`
-
-Results go to shelves table `rule_refs(chunk_id, rule_id, line_no)`.
+`get <chunk-id>` returns `referenced_rules`: the vault rules whose `sources`
+resolve to that chunk. The list is computed from the vault on each read, so
+markdown needs no rule syntax and `[[r-…]]` in a document is plain text.
 
 ---
 
@@ -146,28 +134,15 @@ sources:
 ```
 
 - `sources` lives in frontmatter, git-tracked like `related` / `supersedes`.
-- `forget`: remove rule; doc files unchanged (inbound refs disappear on next rebuild).
+- `forget`: remove rule; doc files unchanged (its inbound refs disappear with it).
 - `supersede`: new rule may inherit or replace `sources` (agent decides).
 
-### 5.2 Shelves SQLite — new tables
+### 5.2 Shelves SQLite
 
-```sql
-CREATE TABLE rule_refs (
-  chunk_id  TEXT NOT NULL,
-  rule_id   TEXT NOT NULL,
-  line_no   INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (chunk_id, rule_id, line_no)
-);
-CREATE INDEX idx_rule_refs_rule ON rule_refs(rule_id);
+Shelves stores `meta` and `chunks`. The schema also contains a `rule_refs`
+table for compatibility with existing index files; imprint neither reads nor
+writes its rows.
 
-CREATE TABLE file_rule_refs (
-  path      TEXT NOT NULL,
-  rule_id   TEXT NOT NULL,
-  PRIMARY KEY (path, rule_id)
-);
-```
-
-`rule_refs` is fully rebuilt on each `index.Rebuild` (same strategy as `chunks`).  
 Vault `sources` are **not** written back into markdown (avoid mass doc edits).
 
 ---
@@ -182,8 +157,6 @@ flowchart TB
 
   subgraph shelves_rebuild [Shelves rebuild]
     C[scan roots .md/.mdc/.txt] --> D[chunkMarkdown]
-    D --> E[scan rule refs in chunk]
-    E --> F[write rule_refs]
     D --> G[write chunks + BM25]
   end
 
@@ -192,8 +165,6 @@ flowchart TB
     I --> J[ResolveSources → resolved_sources]
     K[get chunk id] --> L[load Chunk]
     L --> M[vault reverse → referenced_rules]
-    L --> N[referenced_rules from vault]
-    F --> N
   end
 
   subgraph find_path [find + query]
@@ -263,7 +234,7 @@ Phase 1 can rely on `sources` in `add`/`supersede` only.
 
 ## 8. Agent workflows
 
-See the Chinese doc §8 for full scenarios (user points at `STYLE.md`, CONTRIBUTING section, doc cites `[[r-…]]`, SUPERSEDE inherits sources).
+See the Chinese doc §8 for full scenarios (user points at `STYLE.md`, CONTRIBUTING section, SUPERSEDE inherits sources).
 
 ---
 
@@ -272,7 +243,7 @@ See the Chinese doc §8 for full scenarios (user points at `STYLE.md`, CONTRIBUT
 | Phase | Scope | Deliverable |
 | --- | --- | --- |
 | **P0** | `Record.sources` + add/supersede/get resolution | vault stores readable sources |
-| **P1** | rebuild scans `[[r-…]]` → `rule_refs` | doc → rule back-edges |
+| **P1** | reverse lookup over vault `sources` | doc → rule back-edges (`referenced_rules`) |
 | **P2** | enriched get/find; host `/find` aligned with MCP | agent recall sees links |
 | **P3** | `GET /graph/unified` + desk unified view | **done** — host `/graph/unified`; desk **unified** tab |
 | **P4** | link/unlink tools; scope_match boost | ergonomics |
@@ -284,7 +255,7 @@ See the Chinese doc §8 for full scenarios (user points at `STYLE.md`, CONTRIBUT
 ## 10. Migration
 
 - Old rules: empty `sources`; behaviour unchanged.
-- Old SQLite: `CREATE TABLE IF NOT EXISTS rule_refs` on open.
+- Existing shelves indexes open as they are; rows in `rule_refs` stay untouched.
 - MCP `get`: still dispatches by id shape; new fields optional.
 - `export` includes `sources`.
 
@@ -293,7 +264,6 @@ See the Chinese doc §8 for full scenarios (user points at `STYLE.md`, CONTRIBUT
 ## 11. Performance
 
 - Reverse index (rules → path): in-memory map from vault scan; invalidate on vault write. Typical rule counts are small.
-- `rule_refs`: same pass as chunk scan during rebuild.
 - `find` links: join on top-K only.
 
 ---
@@ -327,7 +297,7 @@ See the Chinese doc §8 for full scenarios (user points at `STYLE.md`, CONTRIBUT
 | --- | --- | --- |
 | Record | `pkg/imprint/record.go` | +`Sources []DocRef` |
 | AddRecord | `pkg/imprint/vault.go` | +sources |
-| rebuild | `internal/shelves/index/rebuild.go` | +rule ref scan |
+| Reverse lookup | `internal/shelves/reverse.go` | `ReferencedRules` from vault `sources` |
 | MCP find/get | `internal/mcp/tools.go` | +links / resolved fields |
 | Host find | `internal/host/server.go` | align with MCP |
 | Unified graph | new module | compose vault + shelves graphs |

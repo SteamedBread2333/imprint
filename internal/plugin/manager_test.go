@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"net"
 	"testing"
 )
 
@@ -61,9 +62,19 @@ func TestStartEnabledExceptSkipsOmittedPlugin(t *testing.T) {
 
 // Disabled plugins must be skipped regardless of the omit list.
 func TestStartEnabledExceptRespectsDisabledFlag(t *testing.T) {
+	// Starting frees every configured port first. Without an explicit port the
+	// entry falls back to 4174 and would kill the developer's own sidecar.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &Config{
 		Plugins: map[string]PluginEntry{
-			"embed": {Enabled: false, Package: ""},
+			"embed": {Enabled: false, Package: "", Config: map[string]any{"port": port}},
 		},
 	}
 	mgr := NewManager(cfg)

@@ -16,7 +16,7 @@ Shelves **在配置的目录里建本地索引**，写代码前一次 `find` 同
 | **与 imprint 协同** | 需多次工具调用      | `find` 一次返回 rules + documents + links    |
 | **结果形态**         | 整文件或零散行      | 按标题切 **chunk**，带 path、heading、行号、snippet |
 | **排序**           | 无统一 BM25     | 与 vault 规则同一 query 下可对照                  |
-| **持久关联**         | 无            | vault `sources`（规则→文档）；可选文档内 `[[r-…]]`   |
+| **持久关联**         | 无            | vault `sources`（规则→文档）                      |
 | **成本**           | 多读文件、耗 token | 本地 SQLite 索引，无 embedding API             |
 
 
@@ -109,8 +109,6 @@ shelves:
 - 智能体 **新增** 时：`sources: [{ path: "docs/foo.md", heading: "..." }]`
 - `get r-…` → `resolved_sources`（imprint → 文档）
 - `get <chunk>` → `referenced_rules`（文档 → imprint，**从 vault 反查，不改文档**）
-
-`[[r-…]]` 供维护者在 markdown 里显式 @ imprint 时使用；与 `referenced_rules` 可并存，可选。
 
 ---
 

@@ -15,7 +15,7 @@ func TestAddRejectsDuplicateActiveClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = v.Add("Use pnpm workspaces always", []string{"js"}, "repeated policy", 0.6)
+	_, err = v.Add("  always use PNPM workspaces ", []string{"js"}, "repeated policy", 0.6)
 	var guarded *WriteGuardError
 	if !errors.As(err, &guarded) {
 		t.Fatalf("error = %v, want WriteGuardError", err)
@@ -78,81 +78,61 @@ func TestWritePrivacyFieldAwareClaim(t *testing.T) {
 	}
 }
 
-// Two near-duplicate claims with reordered words ("Always use pnpm" vs
-// "Use pnpm always") must still be hard-rejected: they share every
-// token, so Jaccard is 1.0; reordering alone is not a relate signal.
-func TestJaccardReorderIsDuplicate(t *testing.T) {
+// The local check compares whole claims. Rewordings share most words with
+// negations and narrower conditions, so without an embedder all of them write.
+func TestAddWithoutEmbedderAllowsReworded(t *testing.T) {
 	v, err := Open(OpenOptions{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := v.Add("Always use pnpm workspaces", []string{"js", "packages"}, "team policy", 0.6); err != nil {
-		t.Fatal(err)
-	}
-	_, err = v.Add("Use pnpm workspaces always", []string{"js"}, "repeated policy", 0.6)
-	if err == nil {
-		t.Fatal("reordered duplicate was accepted")
-	}
-	var guarded *WriteGuardError
-	if !errors.As(err, &guarded) {
-		t.Fatalf("error = %v, want WriteGuardError", err)
-	}
-	if guarded.Code != "duplicate" {
-		t.Fatalf("code = %q", guarded.Code)
+	for _, claim := range []string{
+		"Always use pnpm workspaces for frontend packages",
+		"Use pnpm workspaces for frontend packages always",
+		"Never use pnpm workspaces for frontend packages",
+		"Always use pnpm workspaces for frontend packages in CI",
+	} {
+		res, err := v.Add(claim, []string{"js"}, "policy", 0.6)
+		if err != nil {
+			t.Fatalf("%q rejected: %v", claim, err)
+		}
+		if len(res.Similar) != 0 {
+			t.Fatalf("%q returned advisories without an embedder: %+v", claim, res.Similar)
+		}
 	}
 }
 
-func TestJaccardRelateConflictLongClaim(t *testing.T) {
-	stub := newStub(64)
-	stub.setRelate(
-		"Prefer spaces over tabs for Go code", "Prefer tabs over spaces for Go code",
-		RelateScores{Contradiction: 0.9, Entailment: 0.05},
-	)
-	v, err := Open(OpenOptions{
-		Dir:   t.TempDir(),
-		Now:   func() time.Time { return day(0) },
-		Embed: stub,
-	})
+func TestReportListsExactDuplicatesOnly(t *testing.T) {
+	v, err := Open(OpenOptions{Dir: t.TempDir(), Now: func() time.Time { return day(0) }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = v.Close() })
-	if _, err := v.Add("Prefer tabs over spaces for Go code", []string{"go"}, "tabs", 0.6); err != nil {
+	rec := func(id, claim string, scope ...string) *Record {
+		return &Record{
+			ID: id, Claim: claim, Scope: scope, Confidence: 0.7, Status: StatusActive,
+			CreatedAt: day(0), UpdatedAt: day(0),
+			EvidenceLog: []Evidence{{At: day(0), Kind: EvidenceOriginal, Text: "policy"}},
+		}
+	}
+	// Import skips the write gate, which is how exact pairs reach a vault.
+	if _, err := v.ImportRecords([]*Record{
+		rec("r-2026-01-01-001", "Prefer tabs over spaces for Go code", "go"),
+		rec("r-2026-01-01-002", "prefer tabs over spaces for go code", "go", "style"),
+		rec("r-2026-01-01-003", "Prefer spaces over tabs for Go code", "go"),
+		rec("r-2026-01-01-004", "Prefer tabs over spaces for Go code", "design"),
+	}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := v.Add("Prefer spaces over tabs for Go code", []string{"go"}, "spaces", 0.6)
+	report, err := v.Report(30)
 	if err != nil {
-		t.Fatalf("antonym pair was hard-rejected: %v", err)
+		t.Fatal(err)
 	}
-	if len(res.Similar) == 0 {
-		t.Fatal("antonym pair must surface as advisory similar")
+	if len(report.Duplicates) != 1 {
+		t.Fatalf("duplicates = %+v, want one exact pair", report.Duplicates)
 	}
-}
-
-func TestMergeAdvisoryCandidatesDedupesByID(t *testing.T) {
-	got := mergeAdvisoryCandidates(
-		[]DuplicateCandidate{
-			{ID: "r-1", Score: 0.71, Claim: "Use tabs"},
-			{ID: "r-2", Score: 0.80, Claim: "Wrap errors"},
-		},
-		[]DuplicateCandidate{
-			{ID: "r-1", Score: 0.94, Claim: "Use tabs"},
-			{ID: "r-3", Score: 0.85, Claim: "No globals"},
-		},
-	)
-	if len(got) != 3 {
-		t.Fatalf("len = %d, want 3", len(got))
-	}
-	if got[0].ID != "r-1" || got[0].Score != 0.94 {
-		t.Fatalf("expected r-1 at 0.94 first, got %+v", got[0])
-	}
-	ids := map[string]int{}
-	for _, c := range got {
-		ids[c.ID]++
-	}
-	for id, n := range ids {
-		if n != 1 {
-			t.Fatalf("id %s listed %d times", id, n)
-		}
+	got := report.Duplicates[0]
+	ids := map[string]bool{got.A: true, got.B: true}
+	if !ids["r-2026-01-01-001"] || !ids["r-2026-01-01-002"] || got.Score != 1 {
+		t.Fatalf("pair = %+v", got)
 	}
 }

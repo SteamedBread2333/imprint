@@ -39,13 +39,14 @@ find/get are compact by default; paths filters shelves documents only. Request f
 // Run starts the MCP server on stdio using cfg for vault resolution.
 func Run(ctx context.Context, cfg Config) error {
 	imprint.EnsureHomeEnv()
-	dir, err := resolveVaultDir(cfg)
+	configs := &configLoader{}
+	dir, err := resolveVaultDir(cfg, configs)
 	if err != nil {
 		return err
 	}
 	opts := imprint.OpenOptions{Dir: dir, Now: Now}
 	if cfgPath := resolvePluginConfigPathForRun(cfg, dir); cfgPath != "" {
-		pcfg, loadErr := plugin.Load(cfgPath)
+		pcfg, loadErr := configs.load(cfgPath)
 		if loadErr != nil {
 			return loadErr
 		}
@@ -72,9 +73,11 @@ func Run(ctx context.Context, cfg Config) error {
 	}, &sdkmcp.ServerOptions{
 		Instructions: serverInstructions,
 	})
-	registerTools(server, v, loadShelvesForMCP(cfg, v.Dir))
-	if cfgPath := resolvePluginConfigPathForRun(cfg, v.Dir); cfgPath != "" {
-		registerPluginTools(server, cfgPath)
+	// Opening the vault can move legacy files, so resolve the path again.
+	cfgPath := resolvePluginConfigPathForRun(cfg, v.Dir)
+	registerTools(server, v, loadShelvesForMCP(cfgPath, configs))
+	if cfgPath != "" {
+		registerPluginTools(server, cfgPath, configs)
 	}
 
 	return server.Run(ctx, &sdkmcp.StdioTransport{})
@@ -90,7 +93,7 @@ func Run(ctx context.Context, cfg Config) error {
 // docs/semantic-dedup.md "Single-instance constraint").
 //
 // Errors are logged and swallowed — the embed path always degrades silently
-// to lexical Jaccard when the sidecar never comes up.
+// to the exact-match check when the sidecar never comes up.
 func ensureEmbedSidecar(ctx context.Context, pcfg *plugin.Config) {
 	if pcfg == nil {
 		return
@@ -108,18 +111,13 @@ func ensureEmbedSidecar(ctx context.Context, pcfg *plugin.Config) {
 		fmt.Fprintf(
 			os.Stderr,
 			"imprint-mcp: embed sidecar not running on port %d and auto-start failed: %v\n"+
-				"imprint-mcp: semantic gate will fall back to Jaccard\n"+
+				"imprint-mcp: semantic gate is off; only exact duplicates are rejected\n"+
 				"imprint-mcp: run `imprint plugin start embed` manually if the gate matters\n",
 			cfg.Port, err,
 		)
 		return
 	}
 	fmt.Fprintf(os.Stderr, "imprint-mcp: embed sidecar started on port %d\n", cfg.Port)
-}
-
-// probeEmbedHealth is kept for tests that only need liveness.
-func probeEmbedHealth(port int) bool {
-	return plugin.EmbedSidecarReady(port)
 }
 
 // resolvePluginConfigPath pairs plugin config with the vault directory only.
@@ -141,12 +139,11 @@ func PrintVersion(w io.Writer) {
 	fmt.Fprintf(w, "imprint-mcp %s\n", imprint.Version)
 }
 
-func loadShelvesForMCP(cfg Config, vaultDir string) *shelves.Service {
-	cfgPath := resolvePluginConfigPathForRun(cfg, vaultDir)
+func loadShelvesForMCP(cfgPath string, configs *configLoader) *shelves.Service {
 	if cfgPath == "" {
 		return nil
 	}
-	pcfg, err := plugin.Load(cfgPath)
+	pcfg, err := configs.load(cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "imprint-mcp: shelves config: %v\n", err)
 		return nil

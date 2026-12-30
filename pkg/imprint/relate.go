@@ -54,11 +54,9 @@ func (v *Vault) classifyDuplicateCandidate(cosine float64, sc RelateScores) (blo
 	return false, false
 }
 
-// splitCandidatesByRelate scores claim pairs. keepWhenRelateMissing is for the
-// Jaccard pool: those candidates already cleared the lexical threshold, so a
-// missing /relate leaves them blocking. The cosine pool passes false and then
-// only duplicate_high_cosine_block can still reject.
-func (v *Vault) splitCandidatesByRelate(ctx context.Context, claim string, cands []DuplicateCandidate, trace string, keepWhenRelateMissing bool) (blocking, advisory []DuplicateCandidate) {
+// splitCandidatesByRelate scores claim pairs that cleared the cosine threshold.
+// Without /relate, only duplicate_high_cosine_block can still reject.
+func (v *Vault) splitCandidatesByRelate(ctx context.Context, claim string, cands []DuplicateCandidate, trace string) (blocking, advisory []DuplicateCandidate) {
 	if len(cands) == 0 {
 		return nil, nil
 	}
@@ -68,9 +66,6 @@ func (v *Vault) splitCandidatesByRelate(ctx context.Context, claim string, cands
 	}
 	rel := v.relater()
 	if rel == nil {
-		if keepWhenRelateMissing {
-			return append([]DuplicateCandidate(nil), cands...), nil
-		}
 		v.emit(TelemetryEvent{Op: "relate_unavailable", Code: "relate_disabled"}, trace)
 		return v.candidatesWhenRelateMissing(cands)
 	}
@@ -81,9 +76,6 @@ func (v *Vault) splitCandidatesByRelate(ctx context.Context, claim string, cands
 	scores, err := rel.Relate(ctx, pairs)
 	if err != nil || len(scores) != len(cands) {
 		v.emit(TelemetryEvent{Op: "relate_unavailable", Code: "relate_failed"}, trace)
-		if keepWhenRelateMissing {
-			return append([]DuplicateCandidate(nil), cands...), nil
-		}
 		return v.candidatesWhenRelateMissing(cands)
 	}
 	if v.relateBidirectional {
@@ -113,7 +105,7 @@ func (v *Vault) splitCandidatesByRelate(ctx context.Context, claim string, cands
 
 // candidatesWhenRelateMissing applies only duplicate_high_cosine_block.
 // Cosine above duplicate_threshold does not block by itself: that pool exists
-// to be scored by /relate. Jaccard duplicates are handled before this call.
+// to be scored by /relate. Exact duplicates are rejected before this call.
 func (v *Vault) candidatesWhenRelateMissing(cands []DuplicateCandidate) (blocking, advisory []DuplicateCandidate) {
 	for _, c := range cands {
 		block, adv := v.classifyDuplicateCandidate(c.Score, RelateScores{})

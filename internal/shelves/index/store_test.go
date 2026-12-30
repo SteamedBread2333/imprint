@@ -46,7 +46,7 @@ func TestSQLiteSaveLoad(t *testing.T) {
 func TestMigrateLegacyJSON(t *testing.T) {
 	dir := t.TempDir()
 	legacy := filepath.Join(dir, "index.json")
-	raw := `{"fingerprint":"legacy","built_at":"2026-01-01T00:00:00Z","file_count":1,"chunks":[{"id":"x","path":"docs/x.md","heading":"H","text":"legacy text","line_start":1,"line_end":2}]}`
+	raw := `{"fingerprint":"legacy","built_at":"2026-01-01T00:00:00Z","file_count":1,"chunks":[{"id":"x","path":"docs/x.md","heading":"H","text":"legacy text","line_start":1,"line_end":2}],"rule_refs":[{"chunk_id":"x","rule_id":"r-2026-01-01-001","line_no":1}]}`
 	if err := os.WriteFile(legacy, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +59,45 @@ func TestMigrateLegacyJSON(t *testing.T) {
 	}
 	if _, err := os.Stat(DBPath(dir)); err != nil {
 		t.Fatal("sqlite not created after migrate")
+	}
+}
+
+// Existing rule_refs rows are user data on disk: saving and loading the index
+// must leave them alone.
+func TestSaveStoreKeepsExistingRuleRefs(t *testing.T) {
+	dir := t.TempDir()
+	st := &Store{Fingerprint: "one", FileCount: 1, Chunks: []Chunk{
+		{ID: "c1", Path: "docs/a.md", Heading: "Intro", Text: "hello", LineStart: 1, LineEnd: 1},
+	}}
+	if err := SaveStore(dir, st); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDB(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO rule_refs(chunk_id, rule_id, line_no) VALUES('c1', 'r-2026-01-01-001', 7)`); err != nil {
+		t.Fatal(err)
+	}
+	st.Fingerprint = "two"
+	if err := SaveStore(dir, st); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Fingerprint != "two" || len(got.Chunks) != 1 {
+		t.Fatalf("store = %+v", got)
+	}
+	var rule string
+	var line int
+	if err := db.QueryRow(`SELECT rule_id, line_no FROM rule_refs WHERE chunk_id = 'c1'`).Scan(&rule, &line); err != nil {
+		t.Fatalf("rule_refs row lost: %v", err)
+	}
+	if rule != "r-2026-01-01-001" || line != 7 {
+		t.Fatalf("rule_refs row changed: %s:%d", rule, line)
 	}
 }
 

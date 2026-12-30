@@ -42,6 +42,32 @@ func (o FindOutcome) RuleHits() []imprint.FindHit {
 	return out
 }
 
+// Payload is the JSON body for the CLI and host API: whichever shape is
+// populated.
+func (o FindOutcome) Payload() any {
+	switch {
+	case o.Docs != nil:
+		return o.Docs
+	case o.Rules != nil:
+		return o.Rules
+	default:
+		return o.Hits
+	}
+}
+
+// enrichRuleHits attaches resolved vault sources to rule hits.
+func enrichRuleHits(v *imprint.Vault, st *index.Store, hits []imprint.FindHit) ([]imprint.EnrichedFindHit, error) {
+	ids := make([]string, len(hits))
+	for i, h := range hits {
+		ids[i] = h.ID
+	}
+	sourcesByID, err := shelves.SourcesByIDs(v, ids)
+	if err != nil {
+		return nil, err
+	}
+	return shelves.EnrichFindHits(st, hits, sourcesByID), nil
+}
+
 // Find runs vault recall plus optional shelves enrichment. svc may be nil.
 func Find(v *imprint.Vault, svc *shelves.Service, req FindRequest) (FindOutcome, error) {
 	if req.TopK <= 0 {
@@ -68,13 +94,9 @@ func Find(v *imprint.Vault, svc *shelves.Service, req FindRequest) (FindOutcome,
 	if st == nil || len(hits) == 0 {
 		return FindOutcome{Hits: hits}, nil
 	}
-	ids := make([]string, len(hits))
-	for i, h := range hits {
-		ids[i] = h.ID
-	}
-	sourcesByID, err := shelves.SourcesByIDs(v, ids)
+	rules, err := enrichRuleHits(v, st, hits)
 	if err != nil {
 		return FindOutcome{}, err
 	}
-	return FindOutcome{Rules: shelves.EnrichFindHits(st, hits, sourcesByID)}, nil
+	return FindOutcome{Rules: rules}, nil
 }

@@ -93,13 +93,7 @@ func (a *App) cmdFind(g globals, args []string) int {
 		return a.fail(g.json, err)
 	}
 	if g.json {
-		switch {
-		case out.Docs != nil:
-			return a.fail(false, a.writeJSON(out.Docs))
-		case out.Rules != nil:
-			return a.fail(false, a.writeJSON(out.Rules))
-		}
-		return a.fail(false, a.writeJSON(out.Hits))
+		return a.fail(false, a.writeJSON(out.Payload()))
 	}
 	c := a.console()
 	c.Heading("find")

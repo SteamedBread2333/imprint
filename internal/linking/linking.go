@@ -143,15 +143,10 @@ func EnrichFindDocs(v *imprint.Vault, st *index.Store, scope []string, query, qu
 	if st == nil {
 		return nil, hits, nil
 	}
-	ids := make([]string, len(hits))
-	for i, h := range hits {
-		ids[i] = h.ID
-	}
-	sourcesByID, err := shelves.SourcesByIDs(v, ids)
+	enriched, err := enrichRuleHits(v, st, hits)
 	if err != nil {
 		return nil, nil, err
 	}
-	enriched := shelves.EnrichFindHits(st, hits, sourcesByID)
 	localQ := imprint.EffectiveQueryLocal(query, queryLocal)
 	docTopK := docs.TopK
 	if docTopK <= 0 {

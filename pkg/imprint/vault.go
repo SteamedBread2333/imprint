@@ -41,7 +41,7 @@ type OpenOptions struct {
 	// nil uses DefaultInheritanceAlpha (0.20).
 	InheritanceAlpha *float64
 	// Embed enables the semantic duplicate path when non-nil. All failures
-	// degrade silently to the lexical Jaccard path.
+	// degrade silently to the exact-match duplicate check.
 	Embed Embedder
 	// EmbedDuplicateThreshold is the semantic-duplicate cosine threshold.
 	// <= 0 uses DefaultEmbedDuplicateThreshold.
@@ -309,24 +309,10 @@ func (v *Vault) AddRecord(claim string, scope []string, text string, confidence 
 		v.emit(TelemetryEvent{Op: "write_rejected", Code: "privacy_rejected"}, trace)
 		return nil, err
 	}
-	duplicates, advLexical, err := v.duplicateCandidates(claim, scope)
+	duplicates, err := v.exactDuplicates(claim, scope)
 	if err != nil {
 		return nil, err
 	}
-	// Semantic layer: embed the claim ONCE and reuse the vector for both the
-	// duplicate check and the vector store — two ONNX round-trips per write
-	// would double write latency for zero benefit. Blocking candidates reject
-	// the write; advisory ones only ride along in the result so the caller
-	// can arbitrate relate advisory conflicts. The candidate scope is passed so
-	// strict cross-scope mode can filter the rule pool correctly.
-	var advisory []DuplicateCandidate
-	qvec, vecOK := v.embedClaim(claim, trace)
-	duplicates, advisory, err = v.mergeEmbedDuplicatesScope(claim, qvec, vecOK, duplicates, scope, trace)
-	if err != nil {
-		return nil, err
-	}
-	// Lexical high-Jaccard advisories merge with semantic advisories by id.
-	advisory = mergeAdvisoryCandidates(advisory, advLexical)
 	if len(duplicates) > 0 {
 		v.emit(TelemetryEvent{Op: "write_rejected", Code: "duplicate"}, trace)
 		return nil, &WriteGuardError{
@@ -335,6 +321,17 @@ func (v *Vault) AddRecord(claim string, scope []string, text string, confidence 
 			Candidates: duplicates,
 			Hint:       "reinforce or supersede the matching rule",
 		}
+	}
+	// Semantic layer: embed the claim ONCE and reuse the vector for both the
+	// duplicate check and the vector store — two ONNX round-trips per write
+	// would double write latency for zero benefit. Blocking candidates reject
+	// the write; advisory ones only ride along in the result so the caller
+	// can arbitrate relate advisory conflicts. The candidate scope is passed so
+	// strict cross-scope mode can filter the rule pool correctly.
+	qvec, vecOK := v.embedClaim(claim, trace)
+	_, advisory, err := v.mergeEmbedDuplicatesScope(claim, qvec, vecOK, nil, scope, trace)
+	if err != nil {
+		return nil, err
 	}
 	now := v.instant()
 	id, err := v.store.NextID(now)

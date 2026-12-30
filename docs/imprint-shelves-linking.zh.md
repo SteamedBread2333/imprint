@@ -32,7 +32,7 @@ imprint（vault 规则）和 shelves（工作区文档索引）目前是**两套
 1. **可追溯**：规则能指向来源文档（路径或 chunk）；文档能反向列出引用它的规则。
 2. **可发现**：`find` / `get` 在召回时附带关联侧的结果（规则 ↔ 文档）。
 3. **可审计**：desk 能展示跨系统的边，而不只是两个独立子图。
-4. **低心智负担**：用户仍正常说话；链接由智能体在写入时附带，或由索引在 rebuild 时从 markdown 解析。
+4. **低心智负担**：用户仍正常说话；链接由智能体在写入时附带。
 5. **稳定 ID**：chunk id 已是内容哈希；规则 id 不变；链接不因 rebuild 大面积失效（路径级链接优先于 chunk 级）。
 
 ### 非目标（本阶段不做）
@@ -46,9 +46,9 @@ imprint（vault 规则）和 shelves（工作区文档索引）目前是**两套
 
 ## 3. 设计原则
 
-1. **显式优先于推断**：持久链接以 YAML `sources` 和 markdown 内可解析的 `[[r-…]]` 为主；启发式只作辅助。
+1. **显式优先于推断**：持久链接来自 vault `sources`；启发式只作辅助。
 2. **路径优于 chunk**：`sources` 默认存 `path`（+ 可选 heading）；chunk id 用于精确定位，rebuild 后由 path+heading 重新解析。
-3. **单向写入、双向可读**：规则上的 `sources` 由 vault 写入；文档里的 rule 引用由 shelves rebuild 扫描；读 API 合并成双向视图。
+3. **单向写入、双向可读**：`sources` 由 vault 写入；文档 → 规则方向由读 API 从 `sources` 反查得出。
 4. **兼容现有 API**：无链接时行为与今天一致；新字段 optional。
 5. **forget / supersede 清理**：删除规则时剥离文档侧缓存中的 inbound 边（与 today 的 `referenced_by` 清理对称）。
 
@@ -56,7 +56,7 @@ imprint（vault 规则）和 shelves（工作区文档索引）目前是**两套
 
 ## 3.1 推荐：默认用 vault sources
 
-多数项目在 vault 写 `sources` 即可；正文 `[[r-…]]` 为可选项。
+项目只通过 vault 的 `sources` 建立关联。
 
 | 需求 | 做法 | 改文档？ |
 | --- | --- | --- |
@@ -106,23 +106,9 @@ JSON 形态（API / MCP）：
 - 仅有 `path` / `heading` → rebuild 后按 path 匹配 chunk：markdown inline 转纯文本（只保留链接可见文字，不跟随目标），再去掉 `5.2` 编号，精确 / 双向子串。仍无匹配 → `heading_unresolved: true`（保留声明 heading，**不**回退文首）。仅有 path、无 heading → 该文件第一个 chunk。
 - 路径必须相对于 workspace root，与 shelves `roots` 下路径一致。
 
-### 4.3 文档侧 rule 引用语法
+### 4.3 文档侧反向引用
 
-rebuild 时从 chunk 文本扫描（与 vault `See also: [[r-…]]` 语法对齐）：
-
-```markdown
-Follow [[r-2026-09-11-001]] for naming.
-
-<!-- 可选显式前缀，避免与普通 wiki 链接混淆 -->
-See [imprint:r-2026-09-14-002] for error handling.
-```
-
-正则（草案）：
-
-- `\[\[(r-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{3})\]\]`
-- `\[imprint:(r-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{3})\]`
-
-扫描结果写入 shelves 表 `rule_refs(chunk_id, rule_id, line_no)`。
+`get <chunk-id>` 返回 `referenced_rules`：`sources` 解析到该 chunk 的 vault 规则。列表在每次读取时从 vault 计算，markdown 不需要任何规则语法，文档里的 `[[r-…]]` 只是普通文本。
 
 ---
 
@@ -143,30 +129,13 @@ sources:
 ```
 
 - `sources` 与 `related` / `supersedes` 一样进 frontmatter，git 跟踪。
-- `forget`：删除规则；不修改文档文件（文档侧 inbound 在 rebuild 时自然消失）。
+- `forget`：删除规则；不修改文档文件（文档侧的反向引用随规则一起消失）。
 - `supersede`：新规则可继承或替换 `sources`（智能体决定）。
 
-### 5.2 Shelves SQLite — 新增表
+### 5.2 Shelves SQLite
 
-```sql
--- 文档 chunk → 规则（rebuild 时填充）
-CREATE TABLE rule_refs (
-  chunk_id  TEXT NOT NULL,
-  rule_id   TEXT NOT NULL,
-  line_no   INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (chunk_id, rule_id, line_no)
-);
-CREATE INDEX idx_rule_refs_rule ON rule_refs(rule_id);
+Shelves 存储 `meta` 与 `chunks`。schema 中还包含 `rule_refs` 表，用于兼容现有索引文件；imprint 不读也不写其中的数据。
 
--- 可选：path 级聚合，加速「某文件引用了哪些规则」
-CREATE TABLE file_rule_refs (
-  path      TEXT NOT NULL,
-  rule_id   TEXT NOT NULL,
-  PRIMARY KEY (path, rule_id)
-);
-```
-
-`rule_refs` 在每次 `index.Rebuild` 时全量重建（与 `chunks` 表相同策略）。  
 vault 的 `sources` **不**反向写入 markdown 文件（避免惊群编辑 docs）。
 
 ---
@@ -181,8 +150,6 @@ flowchart TB
 
   subgraph shelves_rebuild [Shelves Rebuild]
     C[扫描 roots 下 .md/.mdc/.txt] --> D[chunkMarkdown]
-    D --> E[扫描 chunk 内 rule 引用]
-    E --> F[写入 rule_refs]
     D --> G[写入 chunks + BM25]
   end
 
@@ -191,8 +158,6 @@ flowchart TB
     I --> J[ResolveSources → resolved_sources]
     K[get chunk id] --> L[加载 Chunk]
     L --> M[vault 反查 → referenced_rules]
-    L --> N[vault 反查 referenced_rules]
-    F --> N
   end
 
   subgraph find_path [find + query]
@@ -326,7 +291,6 @@ imprint add "..." --scope python,naming --text "..." \
   "edges": [
     { "source": "r-2026-09-16-001", "target": "file:docs/style.md", "kind": "sources" },
     { "source": "file:docs/style.md", "target": "a1b2c3d4...", "kind": "contains" },
-    { "source": "a1b2c3d4...", "target": "r-2026-09-11-002", "kind": "cited_by" },
     { "source": "r-2026-09-16-002", "target": "r-2026-09-16-001", "kind": "related" }
   ]
 }
@@ -365,17 +329,7 @@ MCP 同名工具。Phase 1 可仅用 `add`/`supersede` 的 `sources` 参数，Ph
 1. `find --query "4 space python"` → documents 命中 `docs/CONTRIBUTING.md` chunk  
 2. **新增** + `sources: [{ path: "docs/CONTRIBUTING.md", heading: "Python", chunk: "<id>" }]`
 
-### 8.3 文档内显式引用规则
-
-维护者在 `docs/style.md` 写：
-
-```markdown
-Project-specific overrides: [[r-2026-09-16-001]]
-```
-
-rebuild 后 `get <chunk>` 的 `cited_rules` 包含该规则；desk 统一图显示 `cited_by` 边。
-
-### 8.4 替换 时继承来源
+### 8.3 替换 时继承来源
 
 旧规则 `r-OLD` 有 `sources: [docs/style.md]`，用户改口：
 
@@ -388,7 +342,7 @@ rebuild 后 `get <chunk>` 的 `cited_rules` 包含该规则；desk 统一图显�
 | 阶段 | 内容 | 交付 |
 | --- | --- | --- |
 | **P0** | `Record.sources` schema + `add`/`supersede`/`get` 解析 | vault 可存可读来源 |
-| **P1** | shelves rebuild 扫描 `[[r-…]]` → `rule_refs` | 文档 → 规则反向边 |
+| **P1** | 从 vault `sources` 反查 | 文档 → 规则反向边（`referenced_rules`） |
 | **P2** | `get` / `find` enriched；host `/find` 对齐 MCP | 智能体召回时看到关联 |
 | **P3** | `GET /graph/unified` + desk 统一视图 | **已实现** — host `/graph/unified`；desk「统一」标签 |
 | **P4** | `link`/`unlink` CLI + MCP；scope_match 运行时 boost | 完善 ergonomics |
@@ -400,7 +354,7 @@ rebuild 后 `get <chunk>` 的 `cited_rules` 包含该规则；desk 统一图显�
 ## 10. 迁移与兼容
 
 - 旧规则无 `sources` → 空数组；行为与 today 一致。
-- 旧 SQLite index 无 `rule_refs` → migration 在 `openDB` 时 `CREATE TABLE IF NOT EXISTS`。
+- 现有 shelves 索引可直接打开；`rule_refs` 中的数据保持原样。
 - MCP `get`：仍用 id 形态分发（`r-*` vs 16-hex）；响应多 optional 字段。
 - `export` JSON 含 `sources`；导入时保留。
 
@@ -409,7 +363,6 @@ rebuild 后 `get <chunk>` 的 `cited_rules` 包含该规则；desk 统一图显�
 ## 11. 性能与缓存
 
 - **反向索引**（哪些规则指向 path X）：启动时或首次 `get chunk` 扫描 vault 全量 `sources` 建内存 map；vault 写入后 invalidate。规则量级通常 < 数千，可接受。
-- **rule_refs**：rebuild 时 O(chunks × lines)；与现有 chunk 扫描同 pass，无额外 IO。
 - **find links**：仅对 topK 结果做 join，不扫全库。
 
 ---
@@ -419,11 +372,11 @@ rebuild 后 `get <chunk>` 的 `cited_rules` 包含该规则；desk 统一图显�
 | 场景 | 断言 |
 | --- | --- |
 | add 带 sources | 紧凑 get 返回指针；full get 返回 resolved_sources snippet |
-| markdown 含 `[[r-…]]` | rebuild 后 get chunk.cited_rules 含该 id |
+| 规则 `sources` 指向某 chunk | get chunk 的 `referenced_rules` 含该 id |
 | chunk id stale | resolved_sources.stale_chunk=true，path 降级 |
 | heading `协议层…query_local` vs 索引 `5.2 … \`query_local\`` | 解析到该节，不是文首 |
 | 文件在索引中但标题对不上 | `heading_unresolved: true`，无 snippet |
-| forget 规则 | cited_rules 下次 rebuild 消失；sources 边消失 |
+| forget 规则 | `referenced_rules` 与 sources 边一并消失 |
 | shelves disabled | get/find 无 resolved_sources / links；vault sources 仍可读 |
 | 无 query find | 仅 rules；可选带 resolved_sources |
 
@@ -444,7 +397,7 @@ rebuild 后 `get <chunk>` 的 `cited_rules` 包含该规则；desk 统一图显�
    - 建议：仅 `find` 带 query 时作为低权重 link；避免无 query 时噪音。
 
 5. **是否需要 `conflicts_with` 跨文档**（规则 A 与文档 B 中的规则引用冲突）？  
-   - 建议：本阶段不做；仅显式 `sources` + `cited_by`。
+   - 建议：本阶段不做；仅显式 `sources`。
 
 ---
 
@@ -454,8 +407,7 @@ rebuild 后 `get <chunk>` 的 `cited_rules` 包含该规则；desk 统一图显�
 | --- | --- | --- |
 | Record | `pkg/imprint/record.go` | +`Sources []DocRef` |
 | AddRecord | `pkg/imprint/vault.go` | +sources 参数 |
-| shelves rebuild | `internal/shelves/index/rebuild.go` | +rule ref scan |
-| Chunk scan | `internal/shelves/index/chunk.go` | +extractRuleRefs |
+| 反向查询 | `internal/shelves/reverse.go` | `ReferencedRules`，基于 vault `sources` |
 | MCP find/get | `internal/mcp/tools.go` | +links / resolved fields |
 | Host find | `internal/host/server.go` | 对齐 MCP |
 | Host unified graph | `internal/host/server.go` | `GET /graph/unified` |

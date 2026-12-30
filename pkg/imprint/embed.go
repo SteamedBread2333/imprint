@@ -42,7 +42,7 @@ const DefaultRelateEntailmentMin = 0.35
 const DefaultDuplicateHighCosineBlock = 0
 
 // DefaultEmbedTimeout bounds one embedding call. On timeout or error the
-// caller must degrade silently back to the lexical (Jaccard) path.
+// caller must degrade silently back to the exact-match duplicate check.
 const DefaultEmbedTimeoutSeconds = 2
 
 const maxRelatePairsPerCall = 10

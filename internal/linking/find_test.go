@@ -1,6 +1,7 @@
 package linking_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,5 +59,36 @@ func TestFindShapes(t *testing.T) {
 	}
 	if out.Docs != nil || len(out.Rules) != 1 || len(out.Rules[0].ResolvedSources) != 1 {
 		t.Fatalf("scope-only with index: %+v", out)
+	}
+}
+
+// The CLI and host API print Payload as is, so its JSON shape is a contract.
+func TestFindOutcomePayload(t *testing.T) {
+	hit := imprint.FindHit{ID: "r-2026-01-01-001"}
+	docs := &linking.FindResult{}
+	rules := []imprint.EnrichedFindHit{{FindHit: hit}}
+	hits := []imprint.FindHit{hit}
+	for _, tc := range []struct {
+		name string
+		out  linking.FindOutcome
+		want any
+	}{
+		{"documents", linking.FindOutcome{Docs: docs}, docs},
+		{"enriched rules", linking.FindOutcome{Rules: rules}, rules},
+		{"vault hits", linking.FindOutcome{Hits: hits}, hits},
+		{"no hits", linking.FindOutcome{Hits: []imprint.FindHit{}}, []imprint.FindHit{}},
+		{"zero value", linking.FindOutcome{}, []imprint.FindHit(nil)},
+	} {
+		got, err := json.Marshal(tc.out.Payload())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(tc.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("%s: got %s want %s", tc.name, got, want)
+		}
 	}
 }

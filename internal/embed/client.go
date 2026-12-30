@@ -2,7 +2,7 @@
 //
 // The client is deliberately dumb: it models one plugin endpoint and never
 // retries internally beyond a single bounded attempt, because every caller
-// (semantic duplicate detection) must degrade to the lexical Jaccard path
+// (semantic duplicate detection) must degrade to the exact-match check
 // rather than wait on a cold or crashed plugin.
 package embed
 
@@ -294,7 +294,7 @@ func (c *Client) maybeWarnSidecarDown(err error) {
 	}
 	c.warned.Store(true)
 	fmt.Fprintf(warnStderr,
-		"imprint embed: sidecar not running on %s — semantic gate will fall back to Jaccard.\n"+
+		"imprint embed: sidecar not running on %s — semantic gate is off; only exact duplicates are rejected.\n"+
 			"imprint embed: start it manually with: imprint plugin start embed\n",
 		c.baseURL,
 	)

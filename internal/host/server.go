@@ -184,14 +184,7 @@ func Serve(ctx context.Context, cfg Config) error {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		switch {
-		case out.Docs != nil:
-			writeJSON(w, out.Docs)
-		case out.Rules != nil:
-			writeJSON(w, out.Rules)
-		default:
-			writeJSON(w, out.Hits)
-		}
+		writeJSON(w, out.Payload())
 	})
 	mux.HandleFunc("/export", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

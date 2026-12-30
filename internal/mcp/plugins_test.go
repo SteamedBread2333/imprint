@@ -41,7 +41,7 @@ func TestLoadMigratesLegacyPluginsShelvesYAML(t *testing.T) {
 
 	stderr := captureStderr(t, func() {
 		server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "imprint-test", Version: "test"}, nil)
-		registerPluginTools(server, cfgPath)
+		registerPluginTools(server, cfgPath, &configLoader{})
 	})
 	if strings.Contains(stderr, "plugin config") && strings.Contains(stderr, "invalid") {
 		t.Fatalf("legacy plugins.shelves should migrate, stderr=%q", stderr)
@@ -67,7 +67,7 @@ plugins:
 
 	stderr := captureStderr(t, func() {
 		server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "imprint-test", Version: "test"}, nil)
-		registerPluginTools(server, cfgPath)
+		registerPluginTools(server, cfgPath, &configLoader{})
 	})
 	if !strings.Contains(stderr, `plugin "desk" skipped`) {
 		t.Fatalf("expected skip message, got %q", stderr)
@@ -93,7 +93,7 @@ plugins:
 
 	stderr := captureStderr(t, func() {
 		server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "imprint-test", Version: "test"}, nil)
-		registerPluginTools(server, cfgPath)
+		registerPluginTools(server, cfgPath, &configLoader{})
 	})
 	if strings.Contains(stderr, "skipped") {
 		t.Fatalf("disabled plugin should not log skip, got %q", stderr)
